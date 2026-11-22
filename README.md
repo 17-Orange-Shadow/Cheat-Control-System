@@ -14,47 +14,103 @@ Concurrency & Synchronization: The server spawns asynchronous worker tasks (Task
 
 Persistent Audit Logging (System.IO): Automatically appends timestamped registration events, security violations, and administrative commands to exam_audit_log.txt.
 
-2. Project Structure & Setup Instructions
+2. How to Set Up and Run the Code
 
 Prerequisites
 
-.NET SDK (6.0, 7.0, or 8.0+) installed on Windows (or Visual Studio 2022).
+Operating System: Windows 10 or Windows 11 (required for Windows process inspection and termination).
 
-Two separate C# Console projects inside one solution:
+.NET SDK: .NET 6.0, 7.0, or 8.0+ installed (verify by running dotnet --version in a terminal).
 
-InvigilatorServer (uses ServerProgram.cs)
+IDE (Optional): Visual Studio 2022 or Visual Studio Code with the C# Dev Kit extension.
 
-CandidateAgent (uses ClientProgram.cs)
+Option A: Running via Command Line (.NET CLI) — Recommended
 
-Running Locally (Single Laptop Demo)
+Create the Solution and Projects:
+Open PowerShell or Command Prompt in your project directory and run:
 
-Start the Invigilator Server first:
+dotnet new sln -n ExamCheatControl
+dotnet new console -n InvigilatorServer
+dotnet new console -n CandidateAgent
+dotnet sln add InvigilatorServer CandidateAgent
+
+
+Add the Source Code:
+
+Replace the contents of InvigilatorServer/Program.cs with the Invigilator Server code (ServerProgram.cs).
+
+Replace the contents of CandidateAgent/Program.cs with the Candidate Client Agent code (ClientProgram.cs).
+
+Start the Invigilator Server (Terminal 1):
+The server must be started first so it is listening on TCP port 5000:
 
 cd InvigilatorServer
 dotnet run
 
 
-Open a second terminal and start the Candidate Client Agent (configured to 127.0.0.1 by default):
+Expected Output:
+
+2026-11-22 22:30:00 - [SYSTEM] Invigilator Server started on port 5000. Waiting for candidates...
+Commands: LIST | KILL <MachineName> <ProcessName> | EXIT
+
+
+Start the Candidate Client Agent (Terminal 2):
+Open a second terminal window and launch the client agent (configured to connect to 127.0.0.1 by default):
 
 cd CandidateAgent
 dotnet run
 
 
-Trigger a Test Violation: Open Notepad (notepad.exe) or Calculator (calc.exe). Within 2 seconds, the Candidate Agent will terminate the process and stream a red [VIOLATION] alert to the Invigilator Server console.
+Expected Output:
 
-Test Remote Admin Commands: On the Server console, type:
+Starting Exam Proctor Agent on DESKTOP-XYZ...
+Connected to Invigilator Server. Monitoring active...
 
-LIST — View all connected candidate machines.
 
-KILL <MachineName> <ProcessName> — Remotely terminate a running application on a specific candidate's PC.
+Option B: Running via Visual Studio 2022
 
-Running Across Two Laptops (LAN / Hotspot)
+Open ExamCheatControl.sln in Visual Studio 2022.
+
+Right-click the Solution in Solution Explorer and select Configure Startup Projects....
+
+Select Multiple startup projects, and set the Action for both InvigilatorServer and CandidateAgent to Start (ensure InvigilatorServer is listed above CandidateAgent).
+
+Press F5 (or click Start) to launch both console windows simultaneously.
+
+Testing the System During Your Demo
+
+Automatic Blacklist Termination: With both programs running, open Notepad (notepad.exe) or Calculator (calc.exe). Within 2 seconds, the Candidate Agent will forcibly close the application and send a red [VIOLATION] alert to the Invigilator Server console.
+
+Verify Connected Machines: In the InvigilatorServer terminal, type:
+
+LIST
+
+
+Remote Process Termination: Open an allowed app (e.g., mspaint.exe) on the candidate PC, then remotely kill it from the InvigilatorServer terminal using the candidate's machine name shown in LIST:
+
+KILL DESKTOP-XYZ mspaint
+
+
+Inspect the Audit Log: Open InvigilatorServer/exam_audit_log.txt (or bin/Debug/net8.0/exam_audit_log.txt) to verify that all connections, violations, and remote commands were recorded with timestamps.
+
+Running Across Two Laptops (LAN / Hotspot Demo)
 
 Connect both laptops to the same Wi-Fi network or mobile hotspot.
 
-On the Server laptop, run ipconfig in Command Prompt to find its IPv4 address (e.g., 192.168.43.10).
+On the Server laptop, run ipconfig in Command Prompt and note its IPv4 Address (e.g., 192.168.43.10).
 
-Update string serverIp = "192.168.43.10"; in ClientProgram.cs and ensure Windows Firewall allows incoming traffic on TCP port 5000.
+On the Candidate laptop, open CandidateAgent/Program.cs and update:
+
+string serverIp = "192.168.43.10"; // Replace with Server laptop's IPv4 address
+
+
+If Windows Defender Firewall prompts you when starting InvigilatorServer, check Private networks and click Allow access so incoming connections on port 5000 are permitted.
+
+Troubleshooting
+
+Connection error: No connection could be made because the target machine actively refused it: Ensure InvigilatorServer is running before starting CandidateAgent, and confirm both use port 5000.
+
+Access is denied when killing a process: Some applications run with elevated Administrator privileges. Run both terminals/Visual Studio As Administrator if testing against elevated processes.
 
 3. Group of 3: Role Division & Upgrade Roadmap
 
