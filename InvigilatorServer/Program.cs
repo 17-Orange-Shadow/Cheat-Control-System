@@ -39,6 +39,10 @@ namespace InvigilatorServer
         // Local file path where all system events and cheating violations are recorded.
         static string LogFilePath = "exam_audit_log.txt";
 
+        /// <summary>
+        /// Entry point for the Invigilator Server. Starts the TCP listener on port 5000,
+        /// launches the background client-accept loop, and processes interactive admin commands.
+        /// </summary>
         static async Task Main(string[] args)
         {
             int port = 5000;
@@ -81,7 +85,10 @@ namespace InvigilatorServer
             }
         }
 
-        // Continuously listens for new TCP handshake requests from Candidate Agents
+        /// <summary>
+        /// Continuously accepts incoming TCP connections from Candidate Agents and spawns
+        /// an independent asynchronous worker task for each connected machine.
+        /// </summary>
         static async Task AcceptClientsAsync(TcpListener server)
         {
             while (true)
@@ -92,7 +99,10 @@ namespace InvigilatorServer
             }
         }
 
-        // Dedicated worker loop that reads incoming telemetry and violation alerts from one candidate PC
+        /// <summary>
+        /// Handles the full lifecycle of a single Candidate Agent connection: reads REGISTER,
+        /// ALERT, and STATUS messages, logs them, and removes the socket on disconnect.
+        /// </summary>
         static async Task HandleClientAsync(TcpClient client)
         {
             string machineName = "Unknown";
@@ -156,7 +166,10 @@ namespace InvigilatorServer
             }
         }
 
-        // Marshals an administrative command string into bytes and transmits it to a specific candidate PC
+        /// <summary>
+        /// Looks up an active candidate socket by machine name and transmits a remote
+        /// administrative command (e.g., CMD_KILL|notepad) over TCP.
+        /// </summary>
         static async Task SendCommandToClient(string machineName, string command)
         {
             if (ConnectedClients.TryGetValue(machineName, out TcpClient client))
@@ -171,7 +184,10 @@ namespace InvigilatorServer
             }
         }
 
-        // Prints timestamped events to the console and appends them to a persistent log file
+        /// <summary>
+        /// Formats a timestamped audit entry, prints it to the console, and appends it
+        /// to the persistent exam_audit_log.txt file.
+        /// </summary>
         static void LogEvent(string text)
         {
             string entry = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} - {text}";
