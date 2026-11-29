@@ -329,7 +329,8 @@ namespace CandidateAgent
             {
                 if (ServerStream != null && ServerStream.CanWrite)
                 {
-                    byte[] data = Encoding.UTF8.GetBytes(message);
+                    // Append newline delimiter so the server's StreamReader frames each message cleanly
+                    byte[] data = Encoding.UTF8.GetBytes(message + "\n");
                     await ServerStream.WriteAsync(data, 0, data.Length);
                 }
             }

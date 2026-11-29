@@ -34,7 +34,7 @@ namespace MockExamApp
 
         // Tracks the correct RadioButton for each sample question for instant grading
         private readonly RadioButton[] correctAnswers = new RadioButton[3];
-        private int remainingSeconds = 60;
+        private int remainingSeconds = 30;
 
         public ExamForm()
         {
@@ -75,7 +75,7 @@ namespace MockExamApp
 
             lblTimer = new Label
             {
-                Text = "Time: 01:00",
+                Text = "Time: 00:30",
                 ForeColor = Color.FromArgb(254, 202, 87),
                 Font = new Font("Segoe UI", 14F, FontStyle.Bold),
                 AutoSize = true,
@@ -130,7 +130,7 @@ namespace MockExamApp
                 new DurationOption("5 minutes", 300),
                 new DurationOption("15 minutes", 900)
             });
-            cmbDuration.SelectedIndex = 2; // Default to 1 minute
+            cmbDuration.SelectedIndex = 1; // Default to 30 seconds
             cmbDuration.SelectedIndexChanged += (_, _) =>
             {
                 if (cmbDuration.SelectedItem is DurationOption opt)
