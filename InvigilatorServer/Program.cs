@@ -1,4 +1,4 @@
-﻿/*
+/*
  * ============================================================================
  * PROJECT: Exam / HR Assessment Cheat-Control System (Invigilator Server)
  * COURSE:  CCS 3301 - Systems Programming
@@ -131,6 +131,13 @@ namespace InvigilatorServer
                             // Highlight cheating violations in red on the console and write to disk
                             Console.ForegroundColor = ConsoleColor.Red;
                             LogEvent($"[VIOLATION] {machineName}: {details}");
+                            Console.ResetColor();
+                        }
+                        else if (msgType == "STATUS")
+                        {
+                            // Highlight exam lifecycle events (started, submitted, timer expired) in cyan
+                            Console.ForegroundColor = ConsoleColor.Cyan;
+                            LogEvent($"[STATUS] {machineName}: {details}");
                             Console.ResetColor();
                         }
                     }
