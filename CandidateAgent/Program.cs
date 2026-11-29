@@ -25,6 +25,7 @@ using System.Diagnostics;     // OS Process inspection and termination (System.D
 using System.IO.Pipes;        // Local Named Pipe IPC with MockExamApp
 using System.Linq;            // Querying process names against the blacklist array
 using System.Net.Sockets;     // TCP client socket communication
+using System.Runtime.InteropServices; // Win32 P/Invoke for user32.dll clipboard sanitization
 using System.Text;            // UTF-8 string/byte encoding for socket IPC
 using System.Threading;       // CancellationTokenSource and SemaphoreSlim for timer & socket sync
 using System.Threading.Tasks; // Asynchronous polling delays and background command listeners
@@ -51,6 +52,24 @@ namespace CandidateAgent
         // Retrieve the local workstation's NetBIOS/host name from the OS environment
         static string MachineId = Environment.MachineName;
 
+        // Win32 user32.dll P/Invoke declarations for OS-level clipboard sanitization
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern bool OpenClipboard(IntPtr hWndNewOwner);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern bool EmptyClipboard();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern bool CloseClipboard();
+
+        [DllImport("user32.dll")]
+        static extern int CountClipboardFormats();
+
+        /// <summary>
+        /// Entry point for the Candidate Agent. Connects to the Invigilator Server over TCP,
+        /// registers this workstation, starts background listeners for remote commands and
+        /// local exam IPC, and runs the continuous process/clipboard enforcement loop.
+        /// </summary>
         static async Task Main(string[] args)
         {
             // Target server IP address ("127.0.0.1" for local testing; replace with Server LAN IP for 2 PCs)
@@ -78,10 +97,11 @@ namespace CandidateAgent
                 // Start a background Named Pipe listener for local IPC with MockExamApp
                 _ = Task.Run(ListenForExamAppAsync);
 
-                // Continuous OS Process Monitoring Loop
+                // Continuous OS Process & Clipboard Monitoring Loop
                 while (true)
                 {
                     ScanAndEnforceProcesses();
+                    SanitizeClipboard();
 
                     // Suspend execution for 2000ms to prevent excessive CPU utilization
                     await Task.Delay(2000);
@@ -93,7 +113,11 @@ namespace CandidateAgent
             }
         }
 
-        // Queries the OS kernel for all active processes and terminates any found on the blacklist
+        /// <summary>
+        /// Queries the OS kernel for all active processes, compares each executable name against
+        /// the forbidden Blacklist, forcibly terminates any matches via Win32 TerminateProcess,
+        /// and reports each violation to the Invigilator Server.
+        /// </summary>
         static void ScanAndEnforceProcesses()
         {
             // Snapshot all currently running processes in the OS
@@ -128,7 +152,48 @@ namespace CandidateAgent
             }
         }
 
-        // Background listener that processes remote administrative commands sent by the Invigilator Server
+        /// <summary>
+        /// Prevents copy-pasting during assessments by inspecting the Windows clipboard via
+        /// user32.dll P/Invoke. If any clipboard formats are present, it opens and empties
+        /// the clipboard, releases the lock, and alerts the Invigilator Server.
+        /// </summary>
+        static void SanitizeClipboard()
+        {
+            if (!OperatingSystem.IsWindows()) return;
+
+            try
+            {
+                // Avoid opening the clipboard or alerting if it is already empty
+                if (CountClipboardFormats() == 0) return;
+
+                if (OpenClipboard(IntPtr.Zero))
+                {
+                    try
+                    {
+                        if (EmptyClipboard())
+                        {
+                            string alertMsg = "Clipboard content detected and cleared to prevent copy-pasting.";
+                            Console.WriteLine($"[CLIPBOARD] {alertMsg}");
+                            _ = SendMessageAsync($"ALERT|{MachineId}|{alertMsg}");
+                        }
+                    }
+                    finally
+                    {
+                        // Always release the clipboard lock so other Windows apps remain responsive
+                        CloseClipboard();
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore transient Win32 clipboard contention errors and retry on the next poll
+            }
+        }
+
+        /// <summary>
+        /// Continuously reads incoming administrative commands (such as CMD_KILL) from the
+        /// Invigilator Server TCP stream and terminates the requested target processes.
+        /// </summary>
         static async Task ListenForServerCommandsAsync()
         {
             byte[] buffer = new byte[1024];
@@ -155,7 +220,10 @@ namespace CandidateAgent
             }
         }
 
-        // Background listener for local Named Pipe messages from MockExamApp (START_EXAM / SUBMIT_EXAM)
+        /// <summary>
+        /// Hosts a local Windows Named Pipe server (ExamControlPipe) to receive START_EXAM and
+        /// SUBMIT_EXAM lifecycle events from MockExamApp and coordinate the exam timer.
+        /// </summary>
         static async Task ListenForExamAppAsync()
         {
             byte[] buffer = new byte[256];
@@ -215,7 +283,10 @@ namespace CandidateAgent
             }
         }
 
-        // Waits for the exam duration to elapse, then forcibly closes MockExamApp via Process.Kill()
+        /// <summary>
+        /// Waits for the specified exam duration unless cancelled (e.g., early submission),
+        /// then forcibly closes MockExamApp using Process.Kill() and notifies the server.
+        /// </summary>
         static async Task RunExamTimerAsync(int durationSeconds, CancellationToken token)
         {
             try
@@ -245,7 +316,10 @@ namespace CandidateAgent
             }
         }
 
-        // Helper method to serialize string messages into UTF-8 bytes and write to the TCP socket
+        /// <summary>
+        /// Serializes a protocol message to UTF-8 bytes and writes it to the server TCP stream.
+        /// Uses SendLock (SemaphoreSlim) so concurrent tasks do not interleave socket writes.
+        /// </summary>
         static async Task SendMessageAsync(string message)
         {
             if (ServerStream == null || !ServerStream.CanWrite) return;

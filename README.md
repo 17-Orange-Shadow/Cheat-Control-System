@@ -14,6 +14,7 @@ A client-server Systems Programming prototype built in **C# (.NET 10)** for **Wi
 
 ### Core Systems Programming Principles Demonstrated
 - **Process Management (`System.Diagnostics.Process`)**: `CandidateAgent` queries the Windows kernel's active process table (`Process.GetProcesses()`) and invokes OS-level termination (`Process.Kill()`, mapping to Win32 `TerminateProcess`) whenever a blacklisted executable is launched or when the exam timer expires.
+- **Win32 Clipboard Sanitization (`user32.dll` P/Invoke)**: `CandidateAgent` inspects the Windows clipboard using `CountClipboardFormats()`, `OpenClipboard()`, `EmptyClipboard()`, and `CloseClipboard()` every 2 seconds, clearing any copied content and reporting a `[VIOLATION]` to `InvigilatorServer` to prevent copy-pasting.
 - **Network IPC (`System.Net.Sockets`)**: Uses connection-oriented TCP sockets (`TcpListener` and `TcpClient`) on port `5000` so a single invigilator workstation can monitor multiple candidate PCs across a LAN or Wi-Fi network.
 - **Local IPC (`System.IO.Pipes`)**: Uses a Windows Named Pipe (`ExamControlPipe`) between `MockExamApp` (`NamedPipeClientStream`) and `CandidateAgent` (`NamedPipeServerStream`) to signal `START_EXAM|<seconds>` and `SUBMIT_EXAM|<score>` events without exposing extra network ports.
 - **Concurrency & Synchronization**:
@@ -78,19 +79,21 @@ dotnet run
 
 1. **Automatic Blacklist Termination**:
    With `InvigilatorServer` and `CandidateAgent` running, open Notepad (`notepad.exe`) or Calculator (`calc.exe`). Within 2 seconds, `CandidateAgent` terminates the process and sends a red `[VIOLATION]` alert to `InvigilatorServer`.
-2. **Exam Timer Auto-Close**:
+2. **Clipboard Sanitization (Anti-Copy-Paste)**:
+   Copy any text (`Ctrl+C`) on the candidate PC. Within 2 seconds, `CandidateAgent` clears the Windows clipboard via `user32.dll` (`EmptyClipboard`) and sends a red `[VIOLATION]` alert to `InvigilatorServer`.
+3. **Exam Timer Auto-Close**:
    Launch `MockExamApp`, choose `15 seconds (Quick Demo)`, and click **Start Exam**. After 15 seconds, `CandidateAgent` forcibly closes `MockExamApp` and logs a cyan `[STATUS]` event on the server.
-3. **List Connected Machines**:
+4. **List Connected Machines**:
    In the `InvigilatorServer` terminal, run:
    ```text
    LIST
    ```
-4. **Remote Process Termination**:
+5. **Remote Process Termination**:
    Open an allowed application (e.g., `mspaint.exe`) on the candidate PC, then remotely terminate it from `InvigilatorServer`:
    ```text
    KILL DESKTOP-XYZ mspaint
    ```
-5. **Inspect the Audit Log**:
+6. **Inspect the Audit Log**:
    Open `InvigilatorServer/exam_audit_log.txt` (or `InvigilatorServer/bin/Debug/net10.0/exam_audit_log.txt`) to verify that all connections, violations, exam lifecycle events, and remote commands are recorded with timestamps.
 
 ---
@@ -120,7 +123,7 @@ dotnet run
 | Role | Focus Area | Planned Upgrades |
 | :--- | :--- | :--- |
 | **Member 1** | Server GUI & Reporting Lead | Convert `InvigilatorServer` into a Windows Forms dashboard with a `DataGridView` of online machines, color-coded `RichTextBox` alerts, and buttons for **Kill Selected Process**, **Broadcast Warning**, and **Export Audit Report**. |
-| **Member 2** | Client OS & Hardware Sensor Lead | Add USB storage detection (`DriveInfo.GetDrives()`), periodic clipboard sanitization (`Clipboard.Clear()`), and a 5-second `PING` heartbeat for tamper detection. |
+| **Member 2** | Client OS & Hardware Sensor Lead | Add USB storage detection (`DriveInfo.GetDrives()`) and a 5-second `PING` heartbeat for tamper detection. |
 | **Member 3** | Systems Architecture & Testing Lead | Stress-test the client-server protocol, add auto-reconnect loops on `CandidateAgent`, and lead the presentation and security recommendations. |
 
 ---
