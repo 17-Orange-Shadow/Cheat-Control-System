@@ -199,6 +199,12 @@ namespace InvigilatorServer
                 return (procMatch.Groups[1].Value, procMatch.Groups[2].Value, "Terminated forbidden app");
             }
 
+            var explorerMatch = Regex.Match(details, @"^Forbidden app 'explorer' \(File Explorer window x(\d+)\) closed\.$");
+            if (explorerMatch.Success)
+            {
+                return ("FileExplorer", "-", $"Closed {explorerMatch.Groups[1].Value} window(s)");
+            }
+
             if (details.StartsWith("Clipboard content", StringComparison.OrdinalIgnoreCase))
             {
                 return ("Clipboard", "-", "Cleared copied content");

@@ -34,9 +34,20 @@ namespace CandidateAgent
 {
     class Program
     {
-        // Blacklist of unauthorized process image names (without the .exe extension).
-        // 'notepad' and 'calc' are included for safe demonstration during class presentations.
-        static readonly string[] Blacklist = { "notepad", "calc", "chrome", "msedge", "discord", "whatsapp" };
+        // Blacklist of unauthorized process image names (without the .exe extension, lowercase).
+        // Categorized across browsers, AI assistants, messaging apps, editors, and utilities.
+        // Note: 'explorer' is handled separately via Win32 window closing so the Windows taskbar stays intact.
+        static readonly string[] Blacklist =
+        {
+            // Browsers
+            "chrome", "msedge", "firefox", "brave", "opera",
+            // AI Assistants & Coding Tools
+            "claude", "chatgpt", "copilot", "antigravity", "cursor", "code", "perplexity",
+            // Messaging & Communication
+            "discord", "whatsapp", "whatsapp.root", "telegram", "slack", "teams", "ms-teams",
+            // Editors, Notes & Utilities
+            "notepad", "notepad++", "calc", "calculatorapp", "wordpad", "winword", "onenote", "obsidian", "snippingtool"
+        };
 
         const string ExamPipeName = "ExamControlPipe";
         const string ExamAppProcessName = "MockExamApp";
@@ -64,6 +75,15 @@ namespace CandidateAgent
 
         [DllImport("user32.dll")]
         static extern int CountClipboardFormats();
+
+        // Win32 user32.dll P/Invoke declarations to close File Explorer windows (CabinetWClass) safely
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr hwndChildAfter, string lpszClass, string? lpszWindow);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        const uint WM_CLOSE = 0x0010;
 
         /// <summary>
         /// Entry point for the Candidate Agent. Connects to the Invigilator Server over TCP,
@@ -97,10 +117,11 @@ namespace CandidateAgent
                 // Start a background Named Pipe listener for local IPC with MockExamApp
                 _ = Task.Run(ListenForExamAppAsync);
 
-                // Continuous OS Process & Clipboard Monitoring Loop
+                // Continuous OS Process, File Explorer & Clipboard Monitoring Loop
                 while (true)
                 {
                     ScanAndEnforceProcesses();
+                    CloseFileExplorerWindows();
                     SanitizeClipboard();
 
                     // Suspend execution for 2000ms to prevent excessive CPU utilization
@@ -187,6 +208,33 @@ namespace CandidateAgent
             catch
             {
                 // Ignore transient Win32 clipboard contention errors and retry on the next poll
+            }
+        }
+
+        /// <summary>
+        /// Closes open Windows File Explorer folder windows (Win32 class "CabinetWClass") via WM_CLOSE
+        /// without terminating explorer.exe itself, keeping the Windows taskbar and desktop shell intact.
+        /// </summary>
+        static void CloseFileExplorerWindows()
+        {
+            if (!OperatingSystem.IsWindows()) return;
+
+            IntPtr hwnd = IntPtr.Zero;
+            int closedCount = 0;
+
+            while ((hwnd = FindWindowEx(IntPtr.Zero, hwnd, "CabinetWClass", null)) != IntPtr.Zero)
+            {
+                if (PostMessage(hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero))
+                {
+                    closedCount++;
+                }
+            }
+
+            if (closedCount > 0)
+            {
+                string alertMsg = $"Forbidden app 'explorer' (File Explorer window x{closedCount}) closed.";
+                Console.WriteLine($"[BLOCKED] {alertMsg}");
+                _ = SendMessageAsync($"ALERT|{MachineId}|{alertMsg}");
             }
         }
 
