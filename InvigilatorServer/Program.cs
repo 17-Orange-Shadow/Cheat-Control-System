@@ -210,6 +210,11 @@ namespace InvigilatorServer
                 return ("Clipboard", "-", "Cleared copied content");
             }
 
+            if (details.StartsWith("Blocked ", StringComparison.OrdinalIgnoreCase))
+            {
+                return ("InputHook", "-", details);
+            }
+
             var adminMatch = Regex.Match(details, @"^Admin remotely terminated '([^']+)'\.$");
             if (adminMatch.Success)
             {

@@ -85,6 +85,68 @@ namespace CandidateAgent
 
         const uint WM_CLOSE = 0x0010;
 
+        // Win32 user32.dll & kernel32.dll P/Invoke declarations for low-level keyboard & mouse hooks
+        delegate IntPtr LowLevelHookProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern IntPtr SetWindowsHookEx(int idHook, LowLevelHookProc lpfn, IntPtr hMod, uint dwThreadId);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        static extern short GetAsyncKeyState(int vKey);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr GetModuleHandle(string? lpModuleName);
+
+        [DllImport("user32.dll")]
+        static extern sbyte GetMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+        [DllImport("user32.dll")]
+        static extern bool TranslateMessage(ref MSG lpMsg);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr DispatchMessage(ref MSG lpMsg);
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct POINT { public int x; public int y; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct MSG
+        {
+            public IntPtr hwnd;
+            public uint message;
+            public IntPtr wParam;
+            public IntPtr lParam;
+            public uint time;
+            public POINT pt;
+        }
+
+        const int WH_KEYBOARD_LL = 13;
+        const int WH_MOUSE_LL = 14;
+        const int WM_KEYDOWN = 0x0100;
+        const int WM_SYSKEYDOWN = 0x0104;
+        const int WM_MOUSEMOVE = 0x0200;
+        const int WM_LBUTTONDOWN = 0x0201;
+        const int WM_LBUTTONUP = 0x0202;
+        const int WM_RBUTTONDOWN = 0x0204;
+        const int WM_RBUTTONUP = 0x0205;
+        const int VK_CONTROL = 0x11;
+
+        // Keep static references to hook delegates so GC never collects them while unmanaged hooks are active
+        static LowLevelHookProc? KeyboardProcDelegate;
+        static LowLevelHookProc? MouseProcDelegate;
+        static IntPtr KeyboardHookId = IntPtr.Zero;
+        static IntPtr MouseHookId = IntPtr.Zero;
+
+        static bool IsLeftMouseDown;
+        static POINT DragStartPoint;
+        static DateTime LastInputAlertUtc = DateTime.MinValue;
+
         /// <summary>
         /// Entry point for the Candidate Agent. Connects to the Invigilator Server over TCP,
         /// registers this workstation, starts background listeners for remote commands and
@@ -116,6 +178,9 @@ namespace CandidateAgent
 
                 // Start a background Named Pipe listener for local IPC with MockExamApp
                 _ = Task.Run(ListenForExamAppAsync);
+
+                // Start low-level Win32 keyboard & mouse hooks to block Ctrl+C, Ctrl+A, right-click, and drag-select
+                StartInputHooks();
 
                 // Continuous OS Process, File Explorer & Clipboard Monitoring Loop
                 while (true)
@@ -236,6 +301,135 @@ namespace CandidateAgent
                 Console.WriteLine($"[BLOCKED] {alertMsg}");
                 _ = SendMessageAsync($"ALERT|{MachineId}|{alertMsg}");
             }
+        }
+
+        /// <summary>
+        /// Spawns a dedicated background thread with a Win32 message loop to install global
+        /// low-level keyboard (WH_KEYBOARD_LL) and mouse (WH_MOUSE_LL) hooks on Windows.
+        /// </summary>
+        static void StartInputHooks()
+        {
+            if (!OperatingSystem.IsWindows()) return;
+
+            Thread hookThread = new Thread(() =>
+            {
+                KeyboardProcDelegate = KeyboardHookCallback;
+                MouseProcDelegate = MouseHookCallback;
+
+                using Process curProcess = Process.GetCurrentProcess();
+                using ProcessModule? curModule = curProcess.MainModule;
+                IntPtr moduleHandle = GetModuleHandle(curModule?.ModuleName);
+
+                KeyboardHookId = SetWindowsHookEx(WH_KEYBOARD_LL, KeyboardProcDelegate, moduleHandle, 0);
+                MouseHookId = SetWindowsHookEx(WH_MOUSE_LL, MouseProcDelegate, moduleHandle, 0);
+
+                // Win32 low-level hooks require an active message pump on the installing thread
+                while (GetMessage(out MSG msg, IntPtr.Zero, 0, 0) > 0)
+                {
+                    TranslateMessage(ref msg);
+                    DispatchMessage(ref msg);
+                }
+
+                if (KeyboardHookId != IntPtr.Zero) UnhookWindowsHookEx(KeyboardHookId);
+                if (MouseHookId != IntPtr.Zero) UnhookWindowsHookEx(MouseHookId);
+            })
+            {
+                IsBackground = true
+            };
+
+            hookThread.Start();
+        }
+
+        /// <summary>
+        /// Intercepts global keystrokes before any application receives them.
+        /// Blocks Ctrl+C, Ctrl+A, Ctrl+X, Ctrl+V, and Ctrl+Insert to prevent copying or selecting all text.
+        /// </summary>
+        static IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            if (nCode >= 0 && (wParam == (IntPtr)WM_KEYDOWN || wParam == (IntPtr)WM_SYSKEYDOWN))
+            {
+                int vkCode = Marshal.ReadInt32(lParam);
+                bool ctrlPressed = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+
+                if (ctrlPressed)
+                {
+                    string? blockedShortcut = vkCode switch
+                    {
+                        0x43 => "Ctrl+C",      // Copy
+                        0x41 => "Ctrl+A",      // Select All
+                        0x58 => "Ctrl+X",      // Cut
+                        0x56 => "Ctrl+V",      // Paste
+                        0x2D => "Ctrl+Insert", // Legacy Copy
+                        _ => null
+                    };
+
+                    if (blockedShortcut != null)
+                    {
+                        ReportInputViolation($"Blocked {blockedShortcut} shortcut.");
+                        return (IntPtr)1; // Swallow keystroke
+                    }
+                }
+            }
+
+            return CallNextHookEx(KeyboardHookId, nCode, wParam, lParam);
+        }
+
+        /// <summary>
+        /// Intercepts global mouse/touchpad events to block right-click context menus and
+        /// click-and-drag text highlighting while still allowing normal single clicks.
+        /// </summary>
+        static IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            if (nCode >= 0)
+            {
+                int msg = wParam.ToInt32();
+
+                // Block right-click to prevent opening the "Copy" context menu
+                if (msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP)
+                {
+                    if (msg == WM_RBUTTONDOWN)
+                    {
+                        ReportInputViolation("Blocked right-click context menu.");
+                    }
+                    return (IntPtr)1;
+                }
+
+                // Track left button state to allow normal clicks but block drag-selection
+                if (msg == WM_LBUTTONDOWN)
+                {
+                    IsLeftMouseDown = true;
+                    DragStartPoint = Marshal.PtrToStructure<POINT>(lParam);
+                }
+                else if (msg == WM_LBUTTONUP)
+                {
+                    IsLeftMouseDown = false;
+                }
+                else if (msg == WM_MOUSEMOVE && IsLeftMouseDown)
+                {
+                    POINT current = Marshal.PtrToStructure<POINT>(lParam);
+                    if (Math.Abs(current.x - DragStartPoint.x) > 5 || Math.Abs(current.y - DragStartPoint.y) > 5)
+                    {
+                        ReportInputViolation("Blocked mouse/touchpad drag selection.");
+                        return (IntPtr)1; // Swallow drag movement while left button is held
+                    }
+                }
+            }
+
+            return CallNextHookEx(MouseHookId, nCode, wParam, lParam);
+        }
+
+        /// <summary>
+        /// Logs and sends a rate-limited input-blocking violation alert (max once per 1.5s)
+        /// so rapid mouse-move or held-key events do not flood the server.
+        /// </summary>
+        static void ReportInputViolation(string reason)
+        {
+            DateTime now = DateTime.UtcNow;
+            if ((now - LastInputAlertUtc).TotalMilliseconds < 1500) return;
+            LastInputAlertUtc = now;
+
+            Console.WriteLine($"[INPUT BLOCKED] {reason}");
+            _ = SendMessageAsync($"ALERT|{MachineId}|{reason}");
         }
 
         /// <summary>
