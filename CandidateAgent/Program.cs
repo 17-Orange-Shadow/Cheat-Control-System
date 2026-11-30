@@ -22,6 +22,7 @@
 
 using System;
 using System.Diagnostics;     // OS Process inspection and termination (System.Diagnostics.Process)
+using System.IO;              // Resolving MockExamApp executable/project paths
 using System.IO.Pipes;        // Local Named Pipe IPC with MockExamApp
 using System.Linq;            // Querying process names against the blacklist array
 using System.Net.Sockets;     // TCP client socket communication
@@ -56,9 +57,10 @@ namespace CandidateAgent
         static NetworkStream? ServerStream;
         static readonly SemaphoreSlim SendLock = new SemaphoreSlim(1, 1);
 
-        // Active exam countdown cancellation source
+        // Active exam countdown cancellation source & enforcement state
         static CancellationTokenSource? ExamTimerCts;
         static readonly object TimerLock = new object();
+        static volatile bool ExamActive = false;
 
         // Retrieve the local workstation's NetBIOS/host name from the OS environment
         static string MachineId = Environment.MachineName;
@@ -182,12 +184,15 @@ namespace CandidateAgent
                 // Start low-level Win32 keyboard & mouse hooks to block Ctrl+C, Ctrl+A, right-click, and drag-select
                 StartInputHooks();
 
-                // Continuous OS Process, File Explorer & Clipboard Monitoring Loop
+                // Continuous OS Process, File Explorer & Clipboard Monitoring Loop (active only during an exam)
                 while (true)
                 {
-                    ScanAndEnforceProcesses();
-                    CloseFileExplorerWindows();
-                    SanitizeClipboard();
+                    if (ExamActive)
+                    {
+                        ScanAndEnforceProcesses();
+                        CloseFileExplorerWindows();
+                        SanitizeClipboard();
+                    }
 
                     // Suspend execution for 2000ms to prevent excessive CPU utilization
                     await Task.Delay(2000);
@@ -346,7 +351,7 @@ namespace CandidateAgent
         /// </summary>
         static IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
-            if (nCode >= 0 && (wParam == (IntPtr)WM_KEYDOWN || wParam == (IntPtr)WM_SYSKEYDOWN))
+            if (ExamActive && nCode >= 0 && (wParam == (IntPtr)WM_KEYDOWN || wParam == (IntPtr)WM_SYSKEYDOWN))
             {
                 int vkCode = Marshal.ReadInt32(lParam);
                 bool ctrlPressed = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
@@ -380,7 +385,7 @@ namespace CandidateAgent
         /// </summary>
         static IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
-            if (nCode >= 0)
+            if (ExamActive && nCode >= 0)
             {
                 int msg = wParam.ToInt32();
 
@@ -433,38 +438,111 @@ namespace CandidateAgent
         }
 
         /// <summary>
-        /// Continuously reads incoming administrative commands (such as CMD_KILL) from the
-        /// Invigilator Server TCP stream and terminates the requested target processes.
+        /// Continuously reads incoming administrative commands (such as CMD_KILL or CMD_OPEN_EXAM)
+        /// from the Invigilator Server TCP stream and executes them on the candidate workstation.
         /// </summary>
         static async Task ListenForServerCommandsAsync()
         {
-            byte[] buffer = new byte[1024];
+            if (ServerStream == null) return;
+
+            using StreamReader reader = new StreamReader(ServerStream, Encoding.UTF8, leaveOpen: true);
             while (true)
             {
-                int bytesRead = await ServerStream.ReadAsync(buffer, 0, buffer.Length);
-                if (bytesRead == 0) break; // Server closed the connection
+                string? command = await reader.ReadLineAsync();
+                if (command == null) break; // Server closed the connection
+                if (string.IsNullOrWhiteSpace(command)) continue;
 
-                string command = Encoding.UTF8.GetString(buffer, 0, bytesRead);
                 string[] parts = command.Split('|', 2);
 
+                // Handle remote exam launch command from the invigilator GUI: CMD_OPEN_EXAM
+                if (parts[0] == "CMD_OPEN_EXAM")
+                {
+                    await LaunchMockExamAppAsync();
+                }
                 // Handle remote process termination command: CMD_KILL|<ProcessName>
-                if (parts[0] == "CMD_KILL" && parts.Length == 2)
+                else if (parts[0] == "CMD_KILL" && parts.Length == 2)
                 {
                     string targetProc = parts[1].ToLower().Replace(".exe", "");
 
                     // Find all running instances of the requested process and terminate them
                     foreach (var p in Process.GetProcessesByName(targetProc))
                     {
-                        p.Kill();
-                        await SendMessageAsync($"ALERT|{MachineId}|Admin remotely terminated '{targetProc}'.");
+                        try
+                        {
+                            p.Kill();
+                            await SendMessageAsync($"ALERT|{MachineId}|Admin remotely terminated '{targetProc}'.");
+                        }
+                        catch
+                        {
+                            // Ignore if process already exited or access denied
+                        }
                     }
                 }
             }
         }
 
         /// <summary>
-        /// Hosts a local Windows Named Pipe server (ExamControlPipe) to receive START_EXAM and
-        /// SUBMIT_EXAM lifecycle events from MockExamApp and coordinate the exam timer.
+        /// Locates and launches MockExamApp.exe (or runs MockExamApp.csproj via dotnet run)
+        /// when instructed by the invigilator.
+        /// </summary>
+        static async Task LaunchMockExamAppAsync()
+        {
+            try
+            {
+                string baseDir = AppContext.BaseDirectory;
+                string cwd = Directory.GetCurrentDirectory();
+
+                string[] exeCandidates =
+                {
+                    Path.Combine(baseDir, "MockExamApp.exe"),
+                    Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "MockExamApp", "bin", "Debug", "net10.0-windows", "MockExamApp.exe")),
+                    Path.GetFullPath(Path.Combine(cwd, "..", "MockExamApp", "bin", "Debug", "net10.0-windows", "MockExamApp.exe"))
+                };
+
+                string? exePath = exeCandidates.FirstOrDefault(File.Exists);
+                if (exePath != null)
+                {
+                    Process.Start(new ProcessStartInfo { FileName = exePath, UseShellExecute = true });
+                }
+                else
+                {
+                    // Fallback to dotnet run --project if MockExamApp.exe hasn't been built yet
+                    string[] csprojCandidates =
+                    {
+                        Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "MockExamApp", "MockExamApp.csproj")),
+                        Path.GetFullPath(Path.Combine(cwd, "..", "MockExamApp", "MockExamApp.csproj"))
+                    };
+
+                    string? csprojPath = csprojCandidates.FirstOrDefault(File.Exists);
+                    if (csprojPath == null)
+                    {
+                        Console.WriteLine("[EXAM] Could not locate MockExamApp.");
+                        await SendMessageAsync($"STATUS|{MachineId}|Failed to locate MockExamApp.");
+                        return;
+                    }
+
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "dotnet",
+                        Arguments = $"run --project \"{csprojPath}\"",
+                        UseShellExecute = false,
+                        CreateNoWindow = false
+                    });
+                }
+
+                Console.WriteLine("[EXAM] MockExamApp launched by invigilator.");
+                await SendMessageAsync($"STATUS|{MachineId}|MockExamApp launched. Waiting for candidate to start.");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[EXAM] Failed to launch MockExamApp: {ex.Message}");
+                await SendMessageAsync($"STATUS|{MachineId}|Failed to launch MockExamApp: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Hosts a local Windows Named Pipe server (ExamControlPipe) to receive START_EXAM,
+        /// SUBMIT_EXAM, and TIMEOUT_EXAM lifecycle events from MockExamApp.
         /// </summary>
         static async Task ListenForExamAppAsync()
         {
@@ -490,6 +568,9 @@ namespace CandidateAgent
 
                     if (parts[0] == "START_EXAM" && parts.Length == 2 && int.TryParse(parts[1], out int durationSeconds) && durationSeconds > 0)
                     {
+                        // Activate process, clipboard, and input-hook enforcement for the exam session
+                        ExamActive = true;
+
                         // Cancel any previous timer and issue a fresh CancellationToken for the new exam session
                         CancellationToken token;
                         lock (TimerLock)
@@ -500,21 +581,24 @@ namespace CandidateAgent
                             token = ExamTimerCts.Token;
                         }
 
-                        Console.WriteLine($"[EXAM] Exam started. Auto-close timer set for {durationSeconds}s.");
+                        Console.WriteLine($"[EXAM] Exam started. Enforcement active; auto-close timer set for {durationSeconds}s.");
                         _ = SendMessageAsync($"STATUS|{MachineId}|Exam started ({durationSeconds}s timer).");
                         _ = Task.Run(() => RunExamTimerAsync(durationSeconds, token));
                     }
-                    else if (parts[0] == "SUBMIT_EXAM")
+                    else if (parts[0] == "SUBMIT_EXAM" || parts[0] == "TIMEOUT_EXAM")
                     {
-                        // Candidate submitted early; cancel the pending auto-close timer
+                        // Exam finished: cancel timer and release all blacklisted process/input restrictions
                         lock (TimerLock)
                         {
                             ExamTimerCts?.Cancel();
                         }
+                        ExamActive = false;
 
                         string score = parts.Length == 2 ? parts[1] : "N/A";
-                        Console.WriteLine($"[EXAM] Exam submitted by candidate (Score: {score}).");
-                        _ = SendMessageAsync($"STATUS|{MachineId}|Exam submitted (Score: {score}).");
+                        string reason = parts[0] == "TIMEOUT_EXAM" ? "Time expired" : "Submitted";
+                        Console.WriteLine($"[EXAM] {reason} (Score: {score}). Blacklisted processes & input released.");
+                        _ = SendMessageAsync($"SCORE|{MachineId}|{score}");
+                        _ = SendMessageAsync($"STATUS|{MachineId}|{reason} (Score: {score}). Restrictions released.");
                     }
                 }
                 catch (Exception ex)
@@ -527,13 +611,16 @@ namespace CandidateAgent
 
         /// <summary>
         /// Waits for the specified exam duration unless cancelled (e.g., early submission),
-        /// then forcibly closes MockExamApp using Process.Kill() and notifies the server.
+        /// then releases restrictions, forcibly closes MockExamApp using Process.Kill(), and notifies the server.
         /// </summary>
         static async Task RunExamTimerAsync(int durationSeconds, CancellationToken token)
         {
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(durationSeconds), token);
+
+                // Release all blacklisted processes and input restrictions once the timer expires
+                ExamActive = false;
 
                 Process[] examProcs = Process.GetProcessesByName(ExamAppProcessName);
                 foreach (Process proc in examProcs)
@@ -549,8 +636,8 @@ namespace CandidateAgent
                     }
                 }
 
-                Console.WriteLine($"[EXAM] Timer expired ({durationSeconds}s). {ExamAppProcessName} closed.");
-                await SendMessageAsync($"STATUS|{MachineId}|Exam timer expired ({durationSeconds}s). {ExamAppProcessName} closed automatically.");
+                Console.WriteLine($"[EXAM] Timer expired ({durationSeconds}s). {ExamAppProcessName} closed and restrictions released.");
+                await SendMessageAsync($"STATUS|{MachineId}|Exam timer expired ({durationSeconds}s). Restrictions released.");
             }
             catch (TaskCanceledException)
             {

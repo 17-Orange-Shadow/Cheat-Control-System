@@ -8,7 +8,7 @@ A client-server Systems Programming prototype built in **C# (.NET 10)** for **Wi
 
 | Component | Project | Role |
 | :--- | :--- | :--- |
-| **Invigilator Server** | `InvigilatorServer` | Central monitoring console (`net10.0`) that accepts TCP connections from candidate PCs, logs violations and exam lifecycle events, and dispatches remote kill commands. |
+| **Invigilator Server** | `InvigilatorServer` | **Windows Forms** (`net10.0-windows`) control center that accepts TCP connections, displays online candidates & exam scores, launches `MockExamApp` remotely, kills processes, and logs color-coded events. |
 | **Candidate Agent** | `CandidateAgent` | Background proctor agent (`net10.0`) that polls the OS process table, terminates blacklisted apps, enforces the exam timer, and communicates with both `InvigilatorServer` and `MockExamApp`. |
 | **Mock Exam App** | `MockExamApp` | Lightweight **Windows Forms** (`net10.0-windows`) exam client with a **Start Exam** button, duration selector, sample questions, live countdown clock, and automatic submission/termination. |
 
@@ -37,42 +37,27 @@ A client-server Systems Programming prototype built in **C# (.NET 10)** for **Wi
 
 Open three PowerShell or Command Prompt windows in the repository root.
 
-### Step 1: Start the Invigilator Server (Terminal 1)
-The server must be started first so it is listening on TCP port `5000`:
+### Step 1: Start the Invigilator Server GUI
+Launch the Windows Forms dashboard first so it is listening on TCP port `5000`:
 
 ```powershell
 cd InvigilatorServer
 dotnet run
 ```
 
-Expected output:
-```text
-2026-11-29 22:30:00 - [SYSTEM] Invigilator Server started on port 5000. Waiting for candidates...
-Commands: LIST | KILL <MachineName> <ProcessName> | EXIT
-```
+### Step 2: Start the Candidate Agent
+On the candidate workstation, run:
 
-### Step 2: Start the Candidate Agent (Terminal 2)
 ```powershell
 cd CandidateAgent
 dotnet run
 ```
 
-Expected output:
-```text
-Starting Exam Proctor Agent on DESKTOP-XYZ...
-Connected to Invigilator Server. Monitoring active...
-```
-
-### Step 3: Launch the Mock Exam App (Terminal 3)
-```powershell
-cd MockExamApp
-dotnet run
-```
-
-1. Select an exam duration (e.g., `15 seconds (Quick Demo)` or `1 minute`).
-2. Click **Start Exam** to reveal the questions and start the countdown timer.
-3. `MockExamApp` notifies `CandidateAgent` via `ExamControlPipe`, which logs `[STATUS]` on `InvigilatorServer`.
-4. When the timer reaches `00:00`, `CandidateAgent` automatically closes `MockExamApp` via `Process.Kill()` and reports the expiration to `InvigilatorServer`.
+### Step 3: Launch the Exam from the Invigilator GUI
+1. Select the candidate machine in the **Invigilator Control Center** top table.
+2. Click **Open Mock Exam App** — `CandidateAgent` launches `MockExamApp` on the candidate PC.
+3. On `MockExamApp`, choose a duration (defaults to `30 seconds (Demo)`) and click **Start Exam** to activate process/clipboard/input enforcement and start the countdown.
+4. When the candidate clicks **Submit Exam** (or when the 30s timer expires), their **Score** is sent to the Invigilator GUI and all blacklisted processes and input restrictions are **automatically released**.
 
 ---
 
@@ -123,7 +108,7 @@ dotnet run
 
 | Role | Focus Area | Planned Upgrades |
 | :--- | :--- | :--- |
-| **Member 1** | Server GUI & Reporting Lead | Convert `InvigilatorServer` into a Windows Forms dashboard with a `DataGridView` of online machines, color-coded `RichTextBox` alerts, and buttons for **Kill Selected Process**, **Broadcast Warning**, and **Export Audit Report**. |
+| **Member 1** | Server GUI & Reporting Lead | *(Completed)* Windows Forms dashboard with candidate & score `DataGridView`, color-coded event table, **Open Mock Exam App**, **Kill Process**, and **Export Audit Log**. |
 | **Member 2** | Client OS & Hardware Sensor Lead | Add USB storage detection (`DriveInfo.GetDrives()`) and a 5-second `PING` heartbeat for tamper detection. |
 | **Member 3** | Systems Architecture & Testing Lead | Stress-test the client-server protocol, add auto-reconnect loops on `CandidateAgent`, and lead the presentation and security recommendations. |
 

@@ -277,12 +277,7 @@ namespace MockExamApp
         {
             countdownTimer.Stop();
 
-            int score = 0;
-            foreach (var rb in correctAnswers)
-            {
-                if (rb.Checked) score++;
-            }
-
+            int score = CalculateScore();
             await NotifyAgentAsync($"SUBMIT_EXAM|{score}/{correctAnswers.Length}");
             MessageBox.Show(
                 $"Exam submitted! Score: {score}/{correctAnswers.Length}",
@@ -293,8 +288,8 @@ namespace MockExamApp
             Close();
         }
 
-        // Updates the UI timer every second and closes the form as a fallback when time reaches zero
-        private void CountdownTimer_Tick(object? sender, EventArgs e)
+        // Updates the UI timer every second and auto-submits the current score when time reaches zero
+        private async void CountdownTimer_Tick(object? sender, EventArgs e)
         {
             remainingSeconds--;
             UpdateTimerLabel();
@@ -308,8 +303,21 @@ namespace MockExamApp
             if (remainingSeconds <= 0)
             {
                 countdownTimer.Stop();
+                int score = CalculateScore();
+                await NotifyAgentAsync($"TIMEOUT_EXAM|{score}/{correctAnswers.Length}");
                 Close();
             }
+        }
+
+        // Counts how many selected RadioButtons match the answer key
+        private int CalculateScore()
+        {
+            int score = 0;
+            foreach (var rb in correctAnswers)
+            {
+                if (rb.Checked) score++;
+            }
+            return score;
         }
 
         // Formats remaining seconds as MM:SS in the header bar
